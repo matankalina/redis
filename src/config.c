@@ -20,6 +20,7 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <netinet/tcp.h>
 #include <glob.h>
 #include <string.h>
 #include <locale.h>
@@ -3225,6 +3226,7 @@ standardConfig static_configs[] = {
     createIntConfig("timeout", NULL, MODIFIABLE_CONFIG, 0, INT_MAX, server.maxidletime, 0, INTEGER_CONFIG, NULL, NULL), /* Default client timeout: infinite */
     createIntConfig("replica-announce-port", "slave-announce-port", MODIFIABLE_CONFIG, 0, 65535, server.slave_announce_port, 0, INTEGER_CONFIG, NULL, NULL),
     createIntConfig("tcp-backlog", NULL, IMMUTABLE_CONFIG, 0, INT_MAX, server.tcp_backlog, 511, INTEGER_CONFIG, NULL, NULL), /* TCP listen backlog. */
+    createIntConfig("enable-nagle", NULL, IMMUTABLE_CONFIG, 0, 1, server.enable_nagle, 0, INTEGER_CONFIG, NULL, NULL), /* Enable Nagle's algorithm for client sockets. */
     createIntConfig("cluster-port", NULL, IMMUTABLE_CONFIG, 0, 65535, server.cluster_port, 0, INTEGER_CONFIG, NULL, NULL),    
     createIntConfig("cluster-announce-bus-port", NULL, MODIFIABLE_CONFIG, 0, 65535, server.cluster_announce_bus_port, 0, INTEGER_CONFIG, NULL, updateClusterAnnouncedPort), /* Default: Use +10000 offset. */
     createIntConfig("cluster-announce-port", NULL, MODIFIABLE_CONFIG, 0, 65535, server.cluster_announce_port, 0, INTEGER_CONFIG, NULL, updateClusterAnnouncedPort), /* Use server.port */
@@ -3773,4 +3775,64 @@ void configRewriteCommand(client *c) {
 
 int configExists(const sds name) {
     return lookupConfig(name) != NULL;
+}
+
+/*-----------------------------------------------------------------------------
+ * NAGLE COMMAND
+ *----------------------------------------------------------------------------*/
+
+void nagleCommand(client *c) {
+    /* NAGLE <on|off> */
+    if (c->argc != 2) {
+        addReplyError(c, "syntax error");
+        return;
+    }
+
+    /* Parse on/off argument */
+    int enable_nagle = 0;
+    if (strcasecmp(c->argv[1]->ptr, "on") == 0) {
+        enable_nagle = 1;
+    } else if (strcasecmp(c->argv[1]->ptr, "off") == 0) {
+        enable_nagle = 0;
+    } else {
+        addReplyError(c, "syntax error: expected 'on' or 'off'");
+        return;
+    }
+
+    int flag = enable_nagle ? 0 : 1;  /* TCP_NODELAY: 0=Nagle on, 1=Nagle off */
+
+    /* Iterate all client connections */
+    listIter li;
+    listNode *ln;
+    listRewind(server.clients, &li);
+    while ((ln = listNext(&li)) != NULL) {
+        client *client = listNodeValue(ln);
+        if (client->conn && client->conn->fd >= 0) {
+            if (setsockopt(client->conn->fd, IPPROTO_TCP, TCP_NODELAY, &flag, sizeof(int)) == -1) {
+                /* Ignore EINVAL/ENOPROTOOPT/EOPNOTSUPP - may be Unix socket or non-TCP */
+                if (errno != EINVAL && errno != ENOPROTOOPT && errno != EOPNOTSUPP) {
+                    addReplyErrorFormat(c, "Failed to set TCP_NODELAY on client socket: %s", strerror(errno));
+                    return;
+                }
+            }
+        }
+    }
+
+    /* Iterate listen sockets for all connection types */
+    for (int i = 0; i < CONN_TYPE_MAX; i++) {
+        connListener *listener = &server.listeners[i];
+        for (int j = 0; j < listener->count; j++) {
+            if (listener->fd[j] >= 0) {
+                if (setsockopt(listener->fd[j], IPPROTO_TCP, TCP_NODELAY, &flag, sizeof(int)) == -1) {
+                    /* Ignore EINVAL/ENOPROTOOPT/EOPNOTSUPP - may be Unix socket or non-TCP */
+                    if (errno != EINVAL && errno != ENOPROTOOPT && errno != EOPNOTSUPP) {
+                        addReplyErrorFormat(c, "Failed to set TCP_NODELAY on listen socket: %s", strerror(errno));
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    addReply(c, shared.ok);
 }

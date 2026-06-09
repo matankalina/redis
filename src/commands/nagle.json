@@ -1,0 +1,32 @@
+{
+    "NAGLE": {
+        "summary": "Toggle TCP Nagle algorithm (TCP_NODELAY) for all open sockets.",
+        "since": "7.2.0",
+        "group": "server",
+        "arity": 2,
+        "function": "nagleCommand",
+        "command_flags": [
+            "ADMIN",
+            "NOSCRIPT",
+            "FAST"
+        ],
+        "arguments": [
+            {
+                "name": "mode",
+                "type": "oneof",
+                "arguments": [
+                    {
+                        "name": "on",
+                        "type": "pure-token",
+                        "token": "ON"
+                    },
+                    {
+                        "name": "off",
+                        "type": "pure-token",
+                        "token": "OFF"
+                    }
+                ]
+            }
+        ]
+    }
+}
